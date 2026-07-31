@@ -1,0 +1,1161 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Runtime CI Health — tenstorrent/tt-metal @ main</title>
+<meta name="description" content="Live pass/fail health, regressions and time-to-green for the four (Runtime) test workflows on tt-metal main. Reads the GitHub Actions API directly from your browser.">
+<style>
+  /* ─────────────────────────────────────────────────────────────
+     Tokens. Dark is the selected mode: surfaces, inks and status
+     steps are chosen for the dark plane, not flipped from light.
+     Status steps are the fixed status palette (never themed).
+     ───────────────────────────────────────────────────────────── */
+  :root {
+    color-scheme: dark;
+
+    --plane:        #0d0d0d;   /* page plane            */
+    --surface:      #1a1a19;   /* card / chart surface  */
+    --raised:       #212120;   /* nested block          */
+
+    --ink:          #ffffff;   /* primary               19.4:1 */
+    --ink-2:        #c3c2b7;   /* secondary             10.9:1 */
+    --ink-3:        #898781;   /* muted, axis labels     5.4:1 */
+
+    --good:         #0ca30c;   /* status good    — marks 5.2:1 on surface */
+    --good-text:    #3ec13e;   /* status good    — text  7.4:1 */
+    --critical:     #d03b3b;   /* status critical— marks 3.6:1 (non-text) */
+    --critical-text:#e66767;   /* status critical— text  5.4:1 */
+    --warn-text:    #fab219;   /* status warning — text  9.5:1 */
+    --accent:       #3987e5;   /* accent marks / focus   4.8:1 */
+    --link:         #86b6ef;   /* link + accent text     8.3:1 */
+
+    --grid:         #2c2c2a;   /* hairline gridline      */
+    --axis:         #383835;   /* baseline / axis        */
+    --hair:         rgba(255,255,255,.10);
+    --hair-2:       rgba(255,255,255,.06);
+
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+    --r: 14px;
+  }
+
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    background: var(--plane);
+    color: var(--ink);
+    font: 400 15px/1.55 var(--sans);
+    letter-spacing: -0.003em;
+    -webkit-font-smoothing: antialiased;
+  }
+  /* one soft cool wash behind the masthead — the only decoration */
+  body::before {
+    content: ""; position: fixed; inset: 0 0 auto 0; height: 520px; z-index: 0;
+    background:
+      radial-gradient(80ch 320px at 12% -8%, rgba(57,135,229,.16), transparent 70%),
+      radial-gradient(60ch 260px at 88% -20%, rgba(12,163,12,.10), transparent 70%);
+    pointer-events: none;
+  }
+  .wrap { position: relative; z-index: 1; max-width: 1220px; margin: 0 auto; padding: 40px 28px 72px; }
+
+  a { color: var(--link); text-decoration-color: rgba(134,182,239,.38); text-underline-offset: 2px; }
+  a:hover { text-decoration-color: currentColor; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+
+  .mono { font-family: var(--mono); font-size: .86em; letter-spacing: 0; }
+  .tnum { font-variant-numeric: tabular-nums; }
+
+  /* ── masthead ───────────────────────────────────────────────── */
+  header.mast { display: flex; flex-wrap: wrap; gap: 24px 32px; align-items: flex-end;
+                justify-content: space-between; padding-bottom: 30px; }
+  .eyebrow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+             font-size: 12px; letter-spacing: .11em; text-transform: uppercase;
+             color: var(--ink-3); font-weight: 600; }
+  .eyebrow .sep { width: 4px; height: 4px; border-radius: 50%; background: var(--axis); }
+  h1 { margin: 12px 0 9px; font-size: clamp(30px, 4.6vw, 46px); line-height: 1.04;
+       font-weight: 640; letter-spacing: -0.028em; }
+  .lede { margin: 0; max-width: 64ch; color: var(--ink-2); font-size: 15.5px; }
+  .lede b { color: var(--ink); font-weight: 600; }
+
+  /* ── live freshness control ─────────────────────────────────── */
+  .live { display: flex; flex-direction: column; align-items: flex-end; gap: 9px; }
+  @media (max-width: 720px) { .live { align-items: flex-start; } }
+  .live-row { display: flex; align-items: center; gap: 10px; }
+  .beacon { position: relative; width: 8px; height: 8px; border-radius: 50%;
+            background: var(--good); flex: none; }
+  .beacon::after { content: ""; position: absolute; inset: -4px; border-radius: 50%;
+                   border: 1px solid var(--good); opacity: .5; animation: ping 2.4s ease-out infinite; }
+  @keyframes ping { 0% { transform: scale(.6); opacity: .7; } 100% { transform: scale(1.5); opacity: 0; } }
+  .live[data-state="stale"] .beacon { background: var(--warn-text); }
+  .live[data-state="stale"] .beacon::after { border-color: var(--warn-text); animation: none; opacity: .35; }
+  .live[data-state="loading"] .beacon { background: var(--accent); }
+  .live[data-state="loading"] .beacon::after { border-color: var(--accent); }
+  .live-label { font-size: 12.5px; color: var(--ink-2); font-weight: 600; white-space: nowrap; }
+  .live-sub { font-size: 11.5px; color: var(--ink-3); text-align: right; max-width: 36ch; }
+  @media (max-width: 720px) { .live-sub { text-align: left; } }
+  .refresh { font: 600 12px/1 var(--sans); color: var(--ink-2); background: transparent;
+             border: 1px solid var(--hair); border-radius: 999px; padding: 7px 12px; cursor: pointer;
+             display: inline-flex; align-items: center; gap: 6px;
+             transition: border-color .15s, color .15s; }
+  .refresh:hover:not(:disabled) { color: var(--ink); border-color: rgba(255,255,255,.26); }
+  .refresh:disabled { opacity: .5; cursor: default; }
+  .live[data-state="loading"] .refresh svg { animation: spin 1s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* ── notice bar (rate limit / offline / stale) ──────────────── */
+  .notice { display: none; align-items: flex-start; gap: 11px; margin: 0 0 26px;
+            padding: 13px 16px; border-radius: 10px; font-size: 13px; line-height: 1.5;
+            background: rgba(250,178,25,.08); border: 1px solid rgba(250,178,25,.28);
+            color: var(--ink-2); }
+  .notice[data-on="1"] { display: flex; }
+  .notice b { color: var(--warn-text); font-weight: 650; }
+  .notice .ni { flex: none; color: var(--warn-text); margin-top: 1px; }
+
+  /* ── hero band ──────────────────────────────────────────────── */
+  .hero { display: grid; grid-template-columns: minmax(250px, .8fr) 1.2fr;
+          background: linear-gradient(180deg, #1e1e1d, var(--surface));
+          border: 1px solid var(--hair); border-radius: var(--r);
+          overflow: hidden; margin-bottom: 42px; }
+  @media (max-width: 860px) { .hero { grid-template-columns: minmax(0, 1fr); } }
+  .hero-figure { padding: 30px 32px 32px; border-right: 1px solid var(--hair); position: relative; }
+  @media (max-width: 860px) { .hero-figure { border-right: 0; border-bottom: 1px solid var(--hair); } }
+  .hero-figure::after { content: ""; position: absolute; left: 0; top: 24px; bottom: 24px; width: 3px;
+                        border-radius: 0 3px 3px 0; background: var(--good); }
+  .hero-figure[data-state="red"]::after { background: var(--critical); }
+  .hero-figure[data-state="idle"]::after { background: var(--axis); }
+  .k { font-size: 11.5px; letter-spacing: .12em; text-transform: uppercase;
+       color: var(--ink-3); font-weight: 650; }
+  .figure { display: flex; align-items: baseline; gap: 6px; margin: 12px 0 0;
+            font-size: 68px; line-height: .9; font-weight: 660; letter-spacing: -0.045em; }
+  .figure .of { font-size: 28px; font-weight: 500; color: var(--ink-3); letter-spacing: -0.02em; }
+  .verdict { margin: 16px 0 0; font-size: 14.5px; color: var(--ink-2); max-width: 32ch; }
+  .verdict b { color: var(--ink); font-weight: 600; }
+
+  .hero-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  @media (max-width: 560px) { .hero-stats { grid-template-columns: minmax(0, 1fr); } }
+  .tile { padding: 30px 24px 32px; border-left: 1px solid var(--hair-2); min-width: 0; }
+  .tile:first-child { border-left: 0; }
+  @media (max-width: 560px) { .tile { border-left: 0; border-top: 1px solid var(--hair-2); padding: 22px 24px; }
+                              .tile:first-child { border-top: 0; } }
+  .tile .val { margin: 12px 0 0; font-size: 31px; font-weight: 620; letter-spacing: -0.03em; line-height: 1.05; }
+  .tile .val .unit { font-size: 16px; font-weight: 500; color: var(--ink-3); letter-spacing: -0.01em; }
+  .tile .sub { margin: 8px 0 0; font-size: 12.5px; color: var(--ink-3); line-height: 1.5; }
+
+  /* two-state meter: pass share vs fail share, 2px surface gap between fills */
+  .meter { display: flex; gap: 2px; height: 6px; margin-top: 14px; }
+  .meter i { display: block; height: 100%; min-width: 3px; }
+  .meter .p { background: var(--good); border-radius: 3px 1px 1px 3px; }
+  .meter .f { background: var(--critical); border-radius: 1px 3px 3px 1px; }
+  .meter[data-full="pass"] .p { border-radius: 3px; }
+
+  /* ── section head: title + legend + controls (one row, above the charts) ── */
+  .sec { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between;
+         gap: 18px 28px; margin: 0 0 20px; }
+  .sec h2 { margin: 0; font-size: 19px; font-weight: 620; letter-spacing: -0.018em; }
+  .sec p { margin: 6px 0 0; font-size: 13px; color: var(--ink-3); max-width: 62ch; }
+  .sec-tools { display: flex; align-items: center; gap: 22px; flex-wrap: wrap; }
+  .legend { display: flex; align-items: center; gap: 16px; font-size: 12.5px; color: var(--ink-2); }
+  .legend span { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+  .sw { display: inline-block; width: 7px; border-radius: 2px; }
+  .sw.up   { height: 13px; background: var(--good);     transform: translateY(-2px); }
+  .sw.down { height: 13px; background: var(--critical); transform: translateY(2px); }
+  .sw.band { width: 17px; height: 11px; border-radius: 0 0 2px 2px;
+             background: rgba(208,59,59,.14); border-top: 2px solid rgba(208,59,59,.72);
+             transform: translateY(2px); }
+  .btn { font: 600 12.5px/1 var(--sans); color: var(--ink-2); background: var(--surface);
+         border: 1px solid var(--hair); border-radius: 999px; padding: 10px 16px; cursor: pointer;
+         transition: border-color .15s, color .15s, background .15s; }
+  .btn:hover { color: var(--ink); border-color: rgba(255,255,255,.26); }
+  .btn[aria-pressed="true"] { color: var(--plane); background: var(--ink-2); border-color: var(--ink-2); }
+
+  /* ── cards ──────────────────────────────────────────────────── */
+  /* align-items:start lets each card hug its own content instead of
+     stretching to its row-mate and leaving a dead band at the bottom */
+  .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px;
+          align-items: start; }
+  @media (max-width: 1080px) { .grid { grid-template-columns: minmax(0, 1fr); } }
+  /* hold the previous render at reduced opacity while refetching — no skeleton flash */
+  .grid.refreshing { opacity: .62; transition: opacity .2s; }
+
+  .card { position: relative; background: var(--surface); border: 1px solid var(--hair);
+          border-radius: var(--r); padding: 24px 26px 24px 28px; overflow: hidden; min-width: 0;
+          transition: border-color .18s ease, transform .18s ease, box-shadow .18s ease; }
+  /* status rail — the strip that carries current state down the whole card */
+  .card::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px;
+                  background: var(--critical); }
+  .card[data-pass="true"]::before { background: var(--good); }
+  .card:hover { transform: translateY(-2px); border-color: rgba(255,255,255,.20);
+                box-shadow: 0 16px 36px -22px rgba(0,0,0,.95); }
+
+  .card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; }
+  .card h3 { margin: 0; font-size: 19.5px; font-weight: 620; letter-spacing: -0.02em; }
+  .card .path { margin: 7px 0 0; font-size: 12px; color: var(--ink-3); }
+  .card .path a { color: var(--ink-3); text-decoration-color: rgba(137,135,129,.4); }
+  .card .path a:hover { color: var(--link); }
+
+  .pill { display: inline-flex; align-items: center; gap: 7px; flex: none;
+          padding: 6px 12px 6px 10px; border-radius: 999px; font-size: 12.5px; font-weight: 650;
+          letter-spacing: .01em; white-space: nowrap; }
+  .pill.pass { color: var(--good-text);     background: rgba(12,163,12,.13); box-shadow: inset 0 0 0 1px rgba(12,163,12,.34); }
+  .pill.fail { color: var(--critical-text); background: rgba(208,59,59,.14); box-shadow: inset 0 0 0 1px rgba(208,59,59,.36); }
+  .pill svg { flex: none; }
+
+  .facts { display: flex; flex-wrap: wrap; gap: 7px 20px; margin: 17px 0 0;
+           font-size: 12.5px; color: var(--ink-3); }
+  .facts b { color: var(--ink-2); font-weight: 620; font-variant-numeric: tabular-nums; }
+
+  .chart { margin: 16px 0 0; }
+  .chart svg { display: block; width: 100%; height: auto; touch-action: none; }
+  .chart svg:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  .cap { display: flex; justify-content: space-between; gap: 12px; margin-top: 7px;
+         font-size: 11.5px; color: var(--ink-3); }
+
+  /* ── run detail rows ───────────────────────────────────────── */
+  .rows { margin: 18px 0 0; border-top: 1px solid var(--hair-2); }
+  .row { display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 4px 14px;
+         padding: 13px 0 12px; border-bottom: 1px solid var(--hair-2); }
+  .row:last-child { border-bottom: 0; padding-bottom: 2px; }
+  .row .rk { font-size: 10.5px; letter-spacing: .09em; text-transform: uppercase;
+             color: var(--ink-3); font-weight: 650; padding-top: 3px; }
+  .row .rv { min-width: 0; font-size: 13.5px; color: var(--ink-2); }
+  .row .rv .who { color: var(--ink); font-weight: 600; }
+  .row .rv .msg { display: block; margin-top: 3px; font-size: 12.5px; color: var(--ink-3);
+                  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .rv .when { color: var(--ink-3); }
+  .dot { display: inline-block; width: 7px; height: 7px; border-radius: 2px; margin-right: 7px;
+         vertical-align: 1px; }
+  .dot.g { background: var(--good); } .dot.r { background: var(--critical); }
+
+  .inc { margin: 16px 0 0; background: var(--raised); border: 1px solid var(--hair-2);
+         border-radius: 10px; padding: 15px 16px 15px; }
+  .inc-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+              flex-wrap: wrap; margin-bottom: 13px; }
+  .inc-head .t { font-size: 10.5px; letter-spacing: .09em; text-transform: uppercase;
+                 font-weight: 650; color: var(--ink-3); }
+  .inc-head .d { font-size: 12px; font-weight: 650; color: var(--critical-text);
+                 font-variant-numeric: tabular-nums; }
+  .inc-grid { display: grid; grid-template-columns: minmax(0,1fr) auto minmax(0,1fr);
+              gap: 14px; align-items: start; }
+  @media (max-width: 620px) { .inc-grid { grid-template-columns: minmax(0,1fr); gap: 12px; }
+                              .inc-arrow { transform: rotate(90deg); justify-self: start; padding: 0; } }
+  .inc-arrow { color: var(--axis); margin-top: 20px; flex: none; }
+  .leg { font-size: 10.5px; letter-spacing: .09em; text-transform: uppercase; font-weight: 650;
+         margin-bottom: 7px; }
+  .leg.broke { color: var(--critical-text); } .leg.fixed { color: var(--good-text); }
+  .inc-who { font-size: 13px; color: var(--ink); font-weight: 600; line-height: 1.45; }
+  .inc-meta { font-size: 12px; color: var(--ink-3); margin-top: 3px; }
+  .inc-meta a, .inc-who a.mono, .row .rv a.mono { white-space: nowrap; }
+  .ok { margin: 16px 0 0; font-size: 13px; color: var(--ink-2);
+        background: rgba(12,163,12,.07); border: 1px solid rgba(12,163,12,.22);
+        border-radius: 10px; padding: 13px 15px; }
+  .ok b { color: var(--ink); font-weight: 600; }
+  details.more { margin-top: 12px; }
+  details.more summary { cursor: pointer; font-size: 12.5px; color: var(--link); font-weight: 600;
+                         list-style: none; }
+  details.more summary::-webkit-details-marker { display: none; }
+  /* CSS-drawn caret — no glyph dependency */
+  details.more summary::before {
+    content: ""; display: inline-block; width: 0; height: 0; margin-right: 8px;
+    vertical-align: 2px; border: 4px solid transparent; border-left-color: var(--ink-3);
+    border-right-width: 0; transition: transform .15s;
+  }
+  details.more[open] summary::before { transform: rotate(90deg) translateX(1px); }
+
+  /* ── table view (the WCAG-clean twin) ──────────────────────── */
+  .tv { margin: 18px 0 0; display: none; max-height: 340px; overflow: auto;
+        border: 1px solid var(--hair-2); border-radius: 10px; }
+  body.tables .tv { display: block; }
+  body.tables .chart, body.tables .cap { display: none; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  thead th { position: sticky; top: 0; background: var(--raised); text-align: left;
+             font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3);
+             font-weight: 650; padding: 9px 12px; border-bottom: 1px solid var(--hair); }
+  tbody td { padding: 8px 12px; border-bottom: 1px solid var(--hair-2); color: var(--ink-2);
+             white-space: nowrap; }
+  tbody tr:last-child td { border-bottom: 0; }
+  tbody td.res { font-weight: 650; }
+  tbody td.res.p { color: var(--good-text); } tbody td.res.f { color: var(--critical-text); }
+  /* author + title absorb the leftover width and truncate, so the table fits
+     the card instead of forcing a nested horizontal scroll */
+  tbody td.who, tbody td.msg { max-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  thead th.cw, tbody td.who { width: 26%; }
+  thead th.cm, tbody td.msg { width: 32%; }
+  tbody td.msg { color: var(--ink-3); }
+
+  /* ── tooltip ────────────────────────────────────────────────── */
+  #tip { position: fixed; z-index: 40; pointer-events: none; opacity: 0; left: 0; top: 0;
+         transform: translate(-50%, -100%); transition: opacity .1s;
+         background: #26262b; color: var(--ink); border: 1px solid rgba(255,255,255,.16);
+         border-radius: 9px; padding: 9px 11px; font-size: 12px; line-height: 1.5;
+         box-shadow: 0 16px 40px -16px rgba(0,0,0,.95); max-width: 310px; }
+  #tip[data-on="1"] { opacity: 1; }
+  #tip .h { font-weight: 650; }
+  #tip .m { color: var(--ink-2); margin-top: 3px; }
+  #tip .m span { color: var(--ink-3); }
+
+  /* ── first-load skeleton & hard-failure state ──────────────── */
+  .boot { padding: 46px 28px; text-align: center; background: var(--surface);
+          border: 1px solid var(--hair); border-radius: var(--r); color: var(--ink-3);
+          font-size: 13.5px; }
+  .boot h3 { margin: 0 0 8px; font-size: 16px; font-weight: 620; color: var(--ink); }
+  .boot p { margin: 0 auto; max-width: 58ch; line-height: 1.6; }
+  .boot .btn { margin-top: 18px; }
+
+  footer { margin-top: 46px; padding-top: 22px; border-top: 1px solid var(--hair-2);
+           font-size: 12.5px; color: var(--ink-3); display: flex; flex-wrap: wrap; gap: 8px 28px; }
+
+  .vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  @media (prefers-reduced-motion: reduce) {
+    * { transition: none !important; animation: none !important; }
+    .card:hover { transform: none; }
+  }
+  @media print { body::before { display: none; } .card:hover { transform: none; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="mast">
+    <div>
+      <div class="eyebrow">
+        <span>tenstorrent/tt-metal</span><i class="sep"></i>
+        <span>branch <span class="mono">main</span></span><i class="sep"></i>
+        <span>live from the github api</span>
+      </div>
+      <h1>Runtime CI Health</h1>
+      <p class="lede" id="lede">Reading the GitHub Actions API directly from your browser…</p>
+    </div>
+    <div class="live" id="live" data-state="loading">
+      <div class="live-row">
+        <i class="beacon"></i>
+        <span class="live-label" id="liveLabel">Loading…</span>
+        <button class="refresh" id="refreshBtn" disabled>
+          <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M10.5 6a4.5 4.5 0 1 1-1.4-3.26M10.6 1.2v2.2H8.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          Refresh
+        </button>
+      </div>
+      <div class="live-sub" id="liveSub"></div>
+    </div>
+  </header>
+
+  <div class="notice" id="notice" role="status">
+    <svg class="ni" width="15" height="15" viewBox="0 0 15 15" aria-hidden="true"><path d="M7.5 1.8l6 10.4H1.5l6-10.4z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M7.5 5.9v2.7M7.5 10.4v.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+    <span id="noticeText"></span>
+  </div>
+
+  <section class="hero" aria-labelledby="heroLabel">
+    <div class="hero-figure" id="heroFig" data-state="idle">
+      <div class="k" id="heroLabel">Green right now</div>
+      <div class="figure"><span id="heroVal">—</span><span class="of" id="heroOf"></span></div>
+      <p class="verdict" id="heroVerdict"></p>
+    </div>
+    <div class="hero-stats">
+      <div class="tile">
+        <div class="k">Window pass rate</div>
+        <p class="val"><span id="prVal">—</span><span class="unit">%</span></p>
+        <div class="meter" id="prMeter" role="img" aria-labelledby="prSub"><i class="p"></i><i class="f"></i></div>
+        <p class="sub" id="prSub"></p>
+      </div>
+      <div class="tile">
+        <div class="k">Regressions</div>
+        <p class="val" id="incVal">—</p>
+        <p class="sub" id="incSub"></p>
+      </div>
+      <div class="tile">
+        <div class="k">Mean time to green</div>
+        <p class="val"><span id="mttrVal">—</span><span class="unit">h</span></p>
+        <p class="sub" id="mttrSub"></p>
+      </div>
+    </div>
+  </section>
+
+  <div class="sec">
+    <div>
+      <h2>Per-suite run history</h2>
+      <p id="secSub">Every run on one shared time axis.</p>
+    </div>
+    <div class="sec-tools">
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw up"></i>Passed</span>
+        <span><i class="sw down"></i>Failed</span>
+        <span><i class="sw band"></i>Red window</span>
+      </div>
+      <button class="btn" id="tableToggle" aria-pressed="false">Table view</button>
+    </div>
+  </div>
+
+  <div class="grid" id="cards"></div>
+
+  <footer>
+    <span>Live source: <a href="https://docs.github.com/en/rest/actions/workflow-runs">GitHub Actions REST API</a>, fetched in your browser</span>
+    <span id="footWindow"></span>
+    <span>Attribution uses each run's <span class="mono">head_commit.author</span>, not the merge-queue actor.</span>
+  </footer>
+</div>
+
+<div id="tip" role="tooltip" aria-hidden="true"></div>
+<div class="vh" id="live-region" aria-live="polite"></div>
+
+<script>
+(function () {
+  "use strict";
+
+  /* ═══ configuration ═══════════════════════════════════════════
+     The page is self-sufficient: no backend, no sibling data file.
+     It reads the four workflows straight from api.github.com, which
+     sends `access-control-allow-origin: *` on public-repo reads. */
+  var REPO   = "tenstorrent/tt-metal";
+  var BRANCH = "main";
+  var WORKFLOWS = [
+    { name: "(Runtime) Performance Tests", file: "runtime-perf-tests.yaml" },
+    { name: "(Runtime) Unit Tests",        file: "runtime-unit-tests.yaml" },
+    { name: "(Runtime) Integration Tests", file: "runtime-integration-tests.yaml" },
+    { name: "(Runtime) Sanity Tests",      file: "runtime-sanity-tests.yaml" }
+  ];
+  var PER_PAGE    = 100;               /* max the API allows in one request */
+  var WINDOW_DAYS = 15;                /* display + stats window, shared by all suites */
+  var REFRESH_MS  = 5 * 60 * 1000;     /* conservative: 4 requests / 5 min, limit is 60/h */
+  var CACHE_KEY   = "ttmetal-runtime-ci.v1";
+
+  /* A run is decisive only if it says something about main's health.
+     cancelled / skipped runs are excluded entirely — counting them as
+     failures would invent regressions that never happened. */
+  var SKIP_SET = { cancelled: 1, skipped: 1, neutral: 1, stale: 1 };
+
+  var $ = function (s, r) { return (r || document).querySelector(s); };
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  /* ── time helpers (all display in UTC) ────────────────────── */
+  var DAY = 864e5;
+  function D(s) { return new Date(s); }
+  function fmtDay(t) {
+    return D(t).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+  }
+  function fmtStamp(t) {
+    return D(t).toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit",
+      minute: "2-digit", hour12: false, timeZone: "UTC" }).replace(",", "") + " UTC";
+  }
+  function ago(t, now) {
+    var s = ((now || Date.now()) - D(t)) / 1000;
+    if (s < 60) return "just now";
+    if (s < 3600) return Math.max(1, Math.round(s / 60)) + "m ago";
+    if (s < 86400) return Math.round(s / 3600) + "h ago";
+    var d = Math.round(s / 86400);
+    return d <= 1 ? "1 day ago" : d + " days ago";
+  }
+  function dur(h) {
+    if (h == null) return "—";
+    return h < 24 ? (Math.round(h * 10) / 10) + "h" : (Math.round(h / 24 * 10) / 10) + "d";
+  }
+  var NICE = { success: "Passed", failure: "Failed", startup_failure: "Startup failure",
+               cancelled: "Cancelled", timed_out: "Timed out", action_required: "Action required" };
+  function nice(c) { return NICE[c] || (c ? String(c).replace(/_/g, " ") : "No result"); }
+
+  var ICON = {
+    pass: '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.4 6.3l2.5 2.5L9.8 3.6" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    fail: '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3.2 3.2l5.6 5.6M8.8 3.2L3.2 8.8" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>',
+    arrow: '<svg class="inc-arrow" width="20" height="12" viewBox="0 0 20 12" aria-hidden="true"><path d="M1 6h16m0 0l-4.2-4.2M17 6l-4.2 4.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+  };
+
+  /* ═══ 1. fetch ════════════════════════════════════════════════ */
+
+  /* Slim each run down to what the page renders, so a cache entry is a
+     few tens of KB rather than megabytes of API payload. */
+  function slim(r) {
+    var hc = r.head_commit || {};
+    var author = (hc.author && hc.author.name) || null;
+    var msg = (hc.message || "").split("\n")[0].trim();
+    return {
+      id: r.id, n: r.run_number, c: r.conclusion, t: r.created_at,
+      short: String(r.head_sha || "").slice(0, 7),
+      author_name: author, event: r.event,
+      msg: msg.length > 118 ? msg.slice(0, 117) + "…" : msg
+    };
+  }
+
+  var rateRemaining = null, rateReset = null;
+
+  function fetchWorkflow(wf) {
+    var url = "https://api.github.com/repos/" + REPO + "/actions/workflows/" +
+              encodeURIComponent(wf.file) + "/runs?branch=" + encodeURIComponent(BRANCH) +
+              "&per_page=" + PER_PAGE;
+    return fetch(url, { headers: { Accept: "application/vnd.github+json" }, cache: "no-store" })
+      .then(function (res) {
+        /* these are in access-control-expose-headers, so they are readable */
+        var rem = res.headers.get("x-ratelimit-remaining");
+        var rst = res.headers.get("x-ratelimit-reset");
+        if (rem != null) rateRemaining = +rem;
+        if (rst != null) rateReset = +rst * 1000;
+        if (res.status === 403 || res.status === 429) {
+          var e = new Error("rate-limited"); e.rateLimited = true; throw e;
+        }
+        if (!res.ok) throw new Error("GitHub API " + res.status);
+        return res.json();
+      })
+      .then(function (j) { return (j.workflow_runs || []).map(slim); });
+  }
+
+  function fetchAll() {
+    return Promise.all(WORKFLOWS.map(function (wf) {
+      return fetchWorkflow(wf).then(function (runs) { return { file: wf.file, runs: runs }; });
+    })).then(function (list) {
+      var byFile = {};
+      list.forEach(function (x) { byFile[x.file] = x.runs; });
+      return byFile;
+    });
+  }
+
+  /* ═══ 2. cache ════════════════════════════════════════════════ */
+  function readCache() {
+    try {
+      var raw = localStorage.getItem(CACHE_KEY);
+      if (!raw) return null;
+      var c = JSON.parse(raw);
+      if (!c || !c.runs || !c.fetched_at) return null;
+      for (var i = 0; i < WORKFLOWS.length; i++) {
+        if (!c.runs[WORKFLOWS[i].file]) return null;   /* schema drift → ignore */
+      }
+      return c;
+    } catch (e) { return null; }
+  }
+  function writeCache(byFile, at) {
+    try {
+      localStorage.setItem(CACHE_KEY, JSON.stringify({ fetched_at: at, runs: byFile }));
+    } catch (e) { /* quota / private mode — the page still works, just no cache */ }
+  }
+
+  /* ═══ 3. derive ═══════════════════════════════════════════════
+     Ported from the Python that used to bake data.json, with the same
+     incident semantics: a pass→fail transition opens an incident, the
+     next passing run closes it, and an incident still open at the end
+     of history is "not fixed yet". Incidents are detected over the FULL
+     fetched history (up to 100 runs per suite) so a breaker older than
+     the display window can still be named; only incidents overlapping
+     the window are shown. */
+  function derive(byFile, nowMs) {
+    var t1 = nowMs, t0 = nowMs - WINDOW_DAYS * DAY;
+    var runUrl = "https://github.com/" + REPO + "/actions/runs/";
+    var shaUrl = "https://github.com/" + REPO + "/commit/";
+
+    var out = [], totRuns = 0, totPass = 0, green = 0, openInc = 0, allMttr = [], incCount = 0;
+
+    WORKFLOWS.forEach(function (wf) {
+      var all = (byFile[wf.file] || [])
+        .filter(function (r) { return r.c && !SKIP_SET[r.c]; })
+        .map(function (r) {
+          var o = {};
+          for (var k in r) o[k] = r[k];
+          o.pass = r.c === "success";
+          o.url = runUrl + r.id;
+          o.commit_url = shaUrl + r.short;
+          return o;
+        })
+        .sort(function (a, b) { return D(a.t) - D(b.t); });
+
+      var base = {
+        name: wf.name,
+        short_name: wf.name.replace("(Runtime) ", ""),
+        slug: wf.file.replace(/\.ya?ml$/, ""),
+        path: ".github/workflows/" + wf.file,
+        workflow_url: "https://github.com/" + REPO + "/blob/" + BRANCH +
+                      "/.github/workflows/" + wf.file
+      };
+
+      if (!all.length) {
+        base.empty = true; base.runs = []; base.incidents = []; base.stats = {};
+        out.push(base); return;
+      }
+
+      /* incidents across the whole fetched history */
+      var incidents = [], cur = null;
+      all.forEach(function (r) {
+        if (!r.pass) {
+          if (!cur) cur = { breaker: r, first: r, fails: 1 };
+          else cur.fails++;
+        } else if (cur) {
+          cur.fixer = r; incidents.push(cur); cur = null;
+        }
+      });
+      if (cur) { cur.fixer = null; incidents.push(cur); }
+
+      var win = all.filter(function (r) { return D(r.t).getTime() >= t0; });
+      if (!win.length) {
+        base.empty = true; base.runs = []; base.incidents = []; base.stats = {};
+        out.push(base); return;
+      }
+
+      /* keep only incidents that touch the display window */
+      var vis = [];
+      incidents.forEach(function (inc) {
+        var endT = inc.fixer ? inc.fixer.t : all[all.length - 1].t;
+        if (D(endT).getTime() < t0) return;
+        var before = inc.first.id === all[0].id;   /* fetched history starts mid-outage */
+        var d = null;
+        if (!before && inc.fixer) {
+          d = Math.round((D(inc.fixer.t) - D(inc.breaker.t)) / 36e5 * 10) / 10;
+          allMttr.push(d);
+        }
+        vis.push({
+          broke_at: before ? null : inc.breaker.t,
+          breaker: before ? null : inc.breaker,
+          fixed_at: inc.fixer ? inc.fixer.t : null,
+          fixer: inc.fixer || null,
+          failed_runs: inc.fails,
+          duration_hours: d,
+          ongoing: !inc.fixer,
+          started_before_window: before,
+          /* clamped to the window purely for drawing the red band */
+          band_from: new Date(Math.max(t0,
+            D(before ? all[0].t : inc.breaker.t).getTime())).toISOString(),
+          band_to: new Date(Math.min(t1,
+            D(inc.fixer ? inc.fixer.t : all[all.length - 1].t).getTime())).toISOString()
+        });
+      });
+      vis.reverse();
+      if (vis.some(function (i) { return i.ongoing; })) openInc++;
+      incCount += vis.length;
+
+      var passes = win.filter(function (r) { return r.pass; }).length;
+      var current = win[win.length - 1];
+      var lastOk = null;
+      for (var i = win.length - 1; i >= 0; i--) { if (win[i].pass) { lastOk = win[i]; break; } }
+      if (current.pass) green++;
+      totRuns += win.length; totPass += passes;
+      var mt = vis.filter(function (i) { return i.duration_hours != null; })
+                  .map(function (i) { return i.duration_hours; });
+      var spanDays = Math.max((D(win[win.length - 1].t) - D(win[0].t)) / DAY, 1);
+
+      base.current = current;
+      base.current_status = current.c;
+      base.current_pass = current.pass;
+      base.last_success = lastOk;
+      base.stats = {
+        total_runs: win.length, passes: passes, fails: win.length - passes,
+        pass_rate: Math.round(1000 * passes / win.length) / 10,
+        incident_count: vis.length,
+        mttr_hours: mt.length
+          ? Math.round(mt.reduce(function (a, b) { return a + b; }, 0) / mt.length * 10) / 10
+          : null,
+        cadence_per_day: Math.round(win.length / spanDays * 10) / 10,
+        history_runs: all.length
+      };
+      base.incidents = vis;
+      base.runs = win;
+      out.push(base);
+    });
+
+    return {
+      window: { from: new Date(t0).toISOString(), to: new Date(t1).toISOString(), days: WINDOW_DAYS },
+      totals: {
+        workflows: WORKFLOWS.length, green: green, red: WORKFLOWS.length - green,
+        runs: totRuns, passes: totPass, fails: totRuns - totPass,
+        pass_rate: totRuns ? Math.round(1000 * totPass / totRuns) / 10 : 0,
+        open_incidents: openInc, incidents: incCount,
+        mttr_hours: allMttr.length
+          ? Math.round(allMttr.reduce(function (a, b) { return a + b; }, 0) / allMttr.length * 10) / 10
+          : null
+      },
+      workflows: out
+    };
+  }
+
+  /* ═══ 4. the ribbon ═══════════════════════════════════════════
+     Form: a run's outcome is a binary STATE, not a magnitude — so every
+     mark is the same length and DIRECTION carries the state (up = passed,
+     down = failed). Direction makes state readable without hue, which a
+     red/green status pair cannot do on its own. x = time, shared across
+     all four suites so the cards are directly comparable. */
+  /* zones, top→bottom: pass arm (10–40) · axis 42 · fail arm (44–74)
+     · red-wash floor 79 · tick hairlines 80–84 · day labels baseline 94 */
+  var RIB = { h: 96, axis: 42, arm: 30, pad: 2, mwMax: 7, mwMin: 3 };
+
+  function armPath(x, w, up, len) {
+    var r = Math.min(2.5, w / 2),
+        y0 = RIB.axis + (up ? -RIB.pad : RIB.pad),
+        y1 = y0 + (up ? -len : len),
+        s = up ? 1 : -1, sw = up ? 1 : 0;
+    /* rounded data-end, square at the baseline */
+    return "M" + x + "," + y0 + "V" + (y1 + r * s) +
+           "a" + r + "," + r + " 0 0 " + sw + " " + r + "," + (-r * s) +
+           "h" + (w - 2 * r) +
+           "a" + r + "," + r + " 0 0 " + sw + " " + r + "," + (r * s) +
+           "V" + y0 + "z";
+  }
+
+  function drawRibbon(host, wf, dom) {
+    var W = Math.max(240, Math.round(host.clientWidth || 480));
+    var span = dom.t1 - dom.t0 || 1;
+    var X = function (t) { return 6 + (D(t) - dom.t0) / span * (W - 12); };
+
+    /* mark width from the tightest gap present, capped, keeping a 2px surface gap */
+    var gap = Infinity, i;
+    for (i = 1; i < wf.runs.length; i++) gap = Math.min(gap, X(wf.runs[i].t) - X(wf.runs[i - 1].t));
+    if (!isFinite(gap)) gap = RIB.mwMax + 2;
+    var mw = Math.max(RIB.mwMin, Math.min(RIB.mwMax, gap - 2));
+
+    var s = '<svg viewBox="0 0 ' + W + " " + RIB.h + '" width="' + W + '" height="' + RIB.h +
+            '" role="img" tabindex="0" aria-label="' + esc(wf.short_name) + ": " + wf.stats.passes +
+            " of " + wf.stats.total_runs + ' runs passed; ' + wf.stats.fails +
+            ' failed. Arrow keys read each run.">';
+
+    /* the baseline the marks hang off — solid hairline */
+    s += '<line x1="4" x2="' + (W - 4) + '" y1="' + RIB.axis + '" y2="' + RIB.axis +
+         '" stroke="#383835" stroke-width="1"/>';
+
+    /* red windows: a wash confined to the failure half plus a rule on the axis,
+       so the marks stay the loudest thing and the pass zone stays clean */
+    (wf.incidents || []).forEach(function (inc) {
+      var a = Math.max(4, X(inc.band_from)), b = Math.max(X(inc.band_to), a + 3);
+      s += '<rect x="' + a.toFixed(1) + '" y="' + (RIB.axis + 1) + '" width="' + (b - a).toFixed(1) +
+           '" height="' + (RIB.arm + 6) + '" rx="2" fill="#d03b3b" fill-opacity=".10"/>' +
+           '<line x1="' + a.toFixed(1) + '" x2="' + b.toFixed(1) + '" y1="' + RIB.axis +
+           '" y2="' + RIB.axis + '" stroke="#d03b3b" stroke-opacity=".65" stroke-width="2"/>';
+    });
+
+    /* day ticks — solid hairlines, sparse labels */
+    var d0 = new Date(dom.t0); d0.setUTCHours(0, 0, 0, 0);
+    var days = [], d;
+    for (d = d0.getTime(); d <= dom.t1; d += DAY) if (d >= dom.t0) days.push(d);
+    var every = Math.max(1, Math.ceil(days.length / Math.max(3, Math.floor(W / 96))));
+    days.forEach(function (dd, idx) {
+      if (idx % every) return;
+      var x = X(new Date(dd).toISOString());
+      /* clamp the end labels so they never overflow the card */
+      var anc = x < 22 ? "start" : (x > W - 22 ? "end" : "middle");
+      var tx = anc === "start" ? 2 : (anc === "end" ? W - 2 : x);
+      s += '<line x1="' + x.toFixed(1) + '" x2="' + x.toFixed(1) + '" y1="' + (RIB.h - 16) +
+           '" y2="' + (RIB.h - 12) + '" stroke="#2c2c2a" stroke-width="1"/>' +
+           '<text x="' + tx.toFixed(1) + '" y="' + (RIB.h - 2) + '" fill="#898781" font-size="10.5" ' +
+           'font-family="system-ui,-apple-system,sans-serif" text-anchor="' + anc + '" ' +
+           'style="font-variant-numeric:tabular-nums">' + esc(fmtDay(new Date(dd).toISOString())) + "</text>";
+    });
+
+    /* the marks */
+    wf.runs.forEach(function (r) {
+      var x = X(r.t) - mw / 2;
+      s += '<path d="' + armPath(x.toFixed(2), mw, r.pass, RIB.arm) + '" fill="' +
+           (r.pass ? "#0ca30c" : "#d03b3b") + '"/>';
+    });
+
+    /* hover cursor + nearest-point pointer layer (a dense ribbon can't give
+       every mark a 24px target, so hit-test the nearest run instead) */
+    s += '<line class="cur" x1="0" x2="0" y1="6" y2="' + (RIB.h - 18) +
+         '" stroke="#ffffff" stroke-opacity=".28" stroke-width="1" visibility="hidden"/>' +
+         '<rect x="0" y="0" width="' + W + '" height="' + RIB.h + '" fill="transparent"/></svg>';
+
+    host.innerHTML = s;
+    var svg = host.firstChild, cur = svg.querySelector(".cur");
+
+    function nearest(px) {
+      var best = 0, bd = Infinity;
+      wf.runs.forEach(function (r, k) {
+        var dd = Math.abs(X(r.t) - px);
+        if (dd < bd) { bd = dd; best = k; }
+      });
+      return best;
+    }
+    function show(k) {
+      var r = wf.runs[k], x = X(r.t);
+      cur.setAttribute("x1", x); cur.setAttribute("x2", x);
+      cur.setAttribute("visibility", "visible");
+      var box = svg.getBoundingClientRect(), sx = box.width / W, sy = box.height / RIB.h;
+      /* anchor to the mark's own extent, and open away from the ribbon:
+         above a pass (which points up), below a failure (which points down) */
+      var top = r.pass ? RIB.axis - RIB.arm : RIB.axis;
+      var bot = r.pass ? RIB.axis : RIB.axis + RIB.arm;
+      tipOn(box.left + x * sx, box.top + top * sy, box.top + bot * sy, !r.pass, r);
+      svg.dataset.i = k;
+    }
+    function hide() { cur.setAttribute("visibility", "hidden"); tipOff(); }
+
+    svg.addEventListener("pointermove", function (e) {
+      var box = svg.getBoundingClientRect();
+      show(nearest((e.clientX - box.left) / (box.width / W)));
+    });
+    svg.addEventListener("pointerleave", hide);
+    svg.addEventListener("blur", hide);
+    svg.addEventListener("keydown", function (e) {
+      var n = wf.runs.length, k = +(svg.dataset.i == null ? n - 1 : svg.dataset.i);
+      if (e.key === "ArrowRight") k = Math.min(n - 1, k + 1);
+      else if (e.key === "ArrowLeft") k = Math.max(0, k - 1);
+      else if (e.key === "Home") k = 0;
+      else if (e.key === "End") k = n - 1;
+      else if (e.key === "Escape") { hide(); return; }
+      else return;
+      e.preventDefault(); show(k);
+      $("#live-region").textContent = wf.short_name + ": run " + wf.runs[k].n + ", " +
+        fmtStamp(wf.runs[k].t) + ", " + nice(wf.runs[k].c);
+    });
+  }
+
+  /* ── tooltip ──────────────────────────────────────────────── */
+  function tipOn(cx, yTop, yBot, wantBelow, r) {
+    var el = $("#tip");
+    el.innerHTML =
+      '<div class="h"><i class="dot ' + (r.pass ? "g" : "r") + '"></i>' + esc(nice(r.c)) +
+      ' <span style="color:var(--ink-3);font-weight:500">· run ' + esc(r.n) + "</span></div>" +
+      '<div class="m">' + esc(fmtStamp(r.t)) + "</div>" +
+      '<div class="m"><span>commit</span> ' + esc(r.short) +
+      (r.author_name ? ' <span>by</span> ' + esc(r.author_name) : "") + "</div>" +
+      (r.msg ? '<div class="m"><span>' + esc(r.msg.slice(0, 72)) +
+               (r.msg.length > 72 ? "…" : "") + "</span></div>" : "");
+    el.dataset.on = "1"; el.setAttribute("aria-hidden", "false");
+    var w = el.offsetWidth, h = el.offsetHeight, vh = window.innerHeight;
+    /* keep the preferred side unless it would leave the viewport */
+    var below = wantBelow;
+    if (below && yBot + 12 + h > vh - 4) below = false;
+    if (!below && yTop - 12 - h < 4) below = true;
+    el.style.transform = below ? "translate(-50%, 0)" : "translate(-50%, -100%)";
+    el.style.left = Math.min(window.innerWidth - w / 2 - 8, Math.max(w / 2 + 8, cx)) + "px";
+    el.style.top = (below ? yBot + 10 : yTop - 10) + "px";
+  }
+  function tipOff() {
+    var el = $("#tip");
+    el.dataset.on = "0"; el.setAttribute("aria-hidden", "true");
+  }
+
+  /* ═══ 5. card markup ══════════════════════════════════════════
+     head_commit carries only a name/email — no login — so the author is
+     plain text and the short sha carries the link to its commit page. */
+  function who(r) {
+    if (!r) return '<span class="who">unknown</span>';
+    return '<span class="who">' + esc(r.author_name || "unknown") +
+           '</span> · <a class="mono" href="' + esc(r.commit_url) + '">' + esc(r.short) + "</a>";
+  }
+
+  function brokeSide(i) {
+    return i.started_before_window
+      ? '<div class="inc-who">Already red when the history starts</div>' +
+        '<div class="inc-meta">No earlier passing run in the fetched history</div>'
+      : '<div class="inc-who">' + who(i.breaker) + "</div>" +
+        '<div class="inc-meta">' + esc(fmtStamp(i.broke_at)) + " · " + esc(nice(i.breaker.c)) +
+        ' · <a href="' + esc(i.breaker.url) + '">run ' + esc(i.breaker.n) + "</a></div>";
+  }
+  function fixedSide(i, now) {
+    return i.ongoing
+      ? '<div class="inc-who">Not fixed yet</div>' +
+        '<div class="inc-meta">Still red as of the latest run</div>'
+      : '<div class="inc-who">' + who(i.fixer) + "</div>" +
+        '<div class="inc-meta">' + esc(fmtStamp(i.fixed_at)) + " · " + ago(i.fixed_at, now) +
+        ' · <a href="' + esc(i.fixer.url) + '">run ' + esc(i.fixer.n) + "</a></div>";
+  }
+
+  function incidentBlock(i, now) {
+    return '<div class="inc">' +
+      '<div class="inc-head"><span class="t">' +
+        (i.ongoing ? "Open regression" : "Most recent regression") + '</span><span class="d">' +
+        (i.duration_hours != null ? esc(dur(i.duration_hours)) + " red · " : "") +
+        i.failed_runs + " failed run" + (i.failed_runs === 1 ? "" : "s") + "</span></div>" +
+      '<div class="inc-grid">' +
+        '<div><div class="leg broke">Broke it</div>' + brokeSide(i) + "</div>" +
+        ICON.arrow +
+        '<div><div class="leg fixed">Fixed it</div>' + fixedSide(i, now) + "</div>" +
+      "</div></div>";
+  }
+
+  function olderIncidents(list, now) {
+    if (!list.length) return "";
+    return '<details class="more"><summary>' + list.length + " earlier regression" +
+      (list.length === 1 ? "" : "s") + " in this window</summary>" +
+      list.map(function (i) {
+        return '<div class="inc" style="margin-top:10px">' +
+          '<div class="inc-head"><span class="t">' +
+          (i.broke_at ? esc(fmtDay(i.broke_at)) : "earlier") + " → " +
+          (i.fixed_at ? esc(fmtDay(i.fixed_at)) : "still red") + '</span><span class="d">' +
+          (i.duration_hours != null ? esc(dur(i.duration_hours)) + " red · " : "") +
+          i.failed_runs + " failed</span></div>" +
+          '<div class="inc-grid"><div><div class="leg broke">Broke it</div>' + brokeSide(i) + "</div>" +
+          ICON.arrow + '<div><div class="leg fixed">Fixed it</div>' + fixedSide(i, now) +
+          "</div></div></div>";
+      }).join("") + "</details>";
+  }
+
+  function table(wf) {
+    return '<div class="tv"><table><caption class="vh">' + esc(wf.name) +
+      ' run history, newest first</caption><thead><tr><th scope="col">Run</th>' +
+      '<th scope="col">Started (UTC)</th><th scope="col">Result</th><th scope="col">Commit</th>' +
+      '<th scope="col" class="cw">Author</th><th scope="col" class="cm">Title</th></tr></thead><tbody>' +
+      wf.runs.slice().reverse().map(function (r) {
+        return '<tr><td class="mono tnum"><a href="' + esc(r.url) + '">' + esc(r.n) + "</a></td>" +
+          '<td class="tnum">' + esc(fmtStamp(r.t).replace(" UTC", "")) + "</td>" +
+          '<td class="res ' + (r.pass ? "p" : "f") + '">' + esc(nice(r.c)) + "</td>" +
+          '<td class="mono"><a href="' + esc(r.commit_url) + '">' + esc(r.short) + "</a></td>" +
+          '<td class="who">' + esc(r.author_name || "—") + "</td>" +
+          '<td class="msg">' + esc(r.msg || "—") + "</td></tr>";
+      }).join("") + "</tbody></table></div>";
+  }
+
+  function card(wf, now) {
+    if (wf.empty) {
+      return '<article class="card" data-pass="true" data-slug="' + esc(wf.slug) + '">' +
+        '<div class="card-head"><div><h3>' + esc(wf.short_name) + "</h3>" +
+        '<p class="path"><a class="mono" href="' + esc(wf.workflow_url) + '">' + esc(wf.path) +
+        '</a></p></div></div><p class="ok" style="background:none;border-color:var(--hair-2)">' +
+        'No completed runs on <span class="mono">' + esc(BRANCH) + "</span> in the last " +
+        WINDOW_DAYS + " days.</p></article>";
+    }
+    var st = wf.current_pass, s = wf.stats, ls = wf.last_success, inc = wf.incidents || [];
+    var first = wf.runs[0], last = wf.runs[wf.runs.length - 1];
+    return '<article class="card" data-pass="' + st + '" data-slug="' + esc(wf.slug) + '">' +
+      '<div class="card-head"><div><h3>' + esc(wf.short_name) + "</h3>" +
+        '<p class="path"><a class="mono" href="' + esc(wf.workflow_url) + '">' + esc(wf.path) +
+        "</a></p></div>" +
+        '<span class="pill ' + (st ? "pass" : "fail") + '">' + (st ? ICON.pass : ICON.fail) +
+        esc(nice(wf.current_status)) + "</span></div>" +
+
+      '<div class="facts">' +
+        "<span><b>" + s.pass_rate + "%</b> passed</span>" +
+        "<span><b>" + s.passes + "/" + s.total_runs + "</b> runs green</span>" +
+        "<span><b>" + (s.mttr_hours != null ? dur(s.mttr_hours) : "—") + "</b> mean time to green</span>" +
+        "<span>≈<b>" + s.cadence_per_day + "</b> runs/day</span>" +
+      "</div>" +
+
+      '<div class="chart" data-ribbon></div>' +
+      '<div class="cap"><span>' + s.total_runs + " runs · " + esc(fmtDay(first.t)) + " → " +
+        esc(fmtDay(last.t)) + "</span><span>" +
+        (s.fails ? s.fails + " failed · " + s.incident_count + " regression" +
+                   (s.incident_count === 1 ? "" : "s")
+                 : "no failures") + "</span></div>" +
+
+      table(wf) +
+
+      '<div class="rows">' +
+        '<div class="row"><div class="rk">Latest run</div><div class="rv">' +
+          '<i class="dot ' + (st ? "g" : "r") + '"></i><a href="' + esc(wf.current.url) + '">run ' +
+          esc(wf.current.n) + "</a> · " + esc(nice(wf.current.c)) +
+          ' <span class="when">· ' + ago(wf.current.t, now) + "</span>" +
+          '<span class="msg">' + who(wf.current) + "</span></div></div>" +
+        '<div class="row"><div class="rk">Last pass</div><div class="rv">' +
+          (!ls ? "No passing run in this window"
+               : ls.id === wf.current.id
+                 /* the newest run IS the last pass — don't repeat the author */
+                 ? '<a href="' + esc(ls.url) + '">' + esc(fmtStamp(ls.t)) + "</a>" +
+                   ' <span class="when">· ' + ago(ls.t, now) + " · same run as above</span>" +
+                   '<span class="msg">' + esc(ls.msg || "") + "</span>"
+                 : '<a href="' + esc(ls.url) + '">' + esc(fmtStamp(ls.t)) + "</a>" +
+                   ' <span class="when">· ' + ago(ls.t, now) + "</span><br>" + who(ls) +
+                   '<span class="msg">' + esc(ls.msg || "") + "</span>") + "</div></div>" +
+      "</div>" +
+
+      (inc.length
+        ? incidentBlock(inc[0], now) + olderIncidents(inc.slice(1), now)
+        : '<p class="ok"><i class="dot g"></i><b>No regressions in this window.</b> All ' +
+          s.total_runs + " runs green.</p>") +
+      "</article>";
+  }
+
+  /* ═══ 6. render ═══════════════════════════════════════════════ */
+  var lastModel = null;
+
+  function render(byFile, fetchedAt) {
+    var now = Date.now();
+    var d = derive(byFile, now);
+    lastModel = d;
+    var t = d.totals;
+
+    $("#lede").innerHTML = "Live pass/fail history, who broke it and who fixed it for the four " +
+      "scheduled <b>(Runtime)</b> suites on <span class=\"mono\">" + esc(BRANCH) + "</span> — " +
+      t.runs + " runs in the last " + WINDOW_DAYS + " days, read straight from the GitHub " +
+      "Actions API by your browser.";
+    $("#footWindow").textContent = "Window " + fmtDay(d.window.from) + " → " +
+      fmtDay(d.window.to) + " · " + WINDOW_DAYS + " days · " + t.runs + " runs";
+
+    var allGreen = t.red === 0;
+    $("#heroFig").dataset.state = allGreen ? "green" : "red";
+    $("#heroLabel").textContent = allGreen ? "Green right now" : "Red right now";
+    $("#heroVal").textContent = allGreen ? t.green : t.red;
+    $("#heroOf").textContent = "/ " + t.workflows;
+    $("#heroVerdict").innerHTML = allGreen
+      ? "<b>All four runtime suites are passing.</b> The newest run of every suite is green."
+      : "<b>" + t.red + " of " + t.workflows +
+        " suites are red.</b> The open regressions are listed below.";
+
+    $("#prVal").textContent = t.pass_rate;
+    var m = $("#prMeter");
+    m.querySelector(".p").style.flex = t.passes;
+    m.querySelector(".f").style.flex = t.fails;
+    if (!t.fails) m.dataset.full = "pass"; else delete m.dataset.full;
+    $("#prSub").textContent = t.passes + " of " + t.runs + " runs passed across all four suites";
+
+    $("#incVal").textContent = t.incidents;
+    var clean = d.workflows.filter(function (w) { return !(w.incidents || []).length; }).length;
+    $("#incSub").textContent = (t.open_incidents ? t.open_incidents + " still open · "
+                                                 : "all closed · ") +
+      clean + " of " + t.workflows + " suites never broke";
+
+    $("#mttrVal").textContent = t.mttr_hours != null ? t.mttr_hours : "—";
+    var measured = d.workflows.reduce(function (n, w) {
+      return n + (w.incidents || []).filter(function (i) { return i.duration_hours != null; }).length;
+    }, 0);
+    $("#mttrSub").textContent = "average red-to-green across " + measured + " timed regressions";
+
+    $("#secSub").textContent = "All four suites share one time axis (" + fmtDay(d.window.from) +
+      " → " + fmtDay(d.window.to) + "). Passes rise above the line, failures drop below it; " +
+      "the wash marks each red window.";
+
+    $("#cards").innerHTML = d.workflows.map(function (w) { return card(w, now); }).join("");
+    drawAll();
+    setFreshness(fetchedAt);
+  }
+
+  function drawAll() {
+    if (!lastModel) return;
+    var dom = { t0: D(lastModel.window.from).getTime(), t1: D(lastModel.window.to).getTime() };
+    var pad = (dom.t1 - dom.t0) * 0.015;
+    dom.t0 -= pad; dom.t1 += pad;
+    lastModel.workflows.forEach(function (w) {
+      if (w.empty) return;
+      var host = document.querySelector('.card[data-slug="' + w.slug + '"] [data-ribbon]');
+      if (host && host.offsetParent !== null) drawRibbon(host, w, dom);
+    });
+  }
+
+  /* ═══ 7. freshness + notices ══════════════════════════════════ */
+  var STALE_MS = 12 * 60 * 1000;   /* past this, the beacon goes amber */
+  var state = { fetchedAt: null, loading: false, problem: null };
+
+  function setFreshness(fetchedAt) {
+    if (fetchedAt) state.fetchedAt = fetchedAt;
+    var live = $("#live");
+    if (state.loading) {
+      live.dataset.state = "loading";
+      $("#liveLabel").textContent = "Refreshing…";
+    } else if (!state.fetchedAt) {
+      live.dataset.state = "stale";
+      $("#liveLabel").textContent = "No data";
+    } else {
+      var stale = !!state.problem || (Date.now() - state.fetchedAt > STALE_MS);
+      live.dataset.state = stale ? "stale" : "live";
+      $("#liveLabel").textContent = (stale ? "Cached " : "Updated ") + ago(state.fetchedAt, Date.now());
+    }
+    var sub = [];
+    if (state.fetchedAt) sub.push(fmtStamp(new Date(state.fetchedAt).toISOString()));
+    if (rateRemaining != null) sub.push(rateRemaining + "/60 API calls left");
+    $("#liveSub").textContent = sub.join(" · ");
+    $("#refreshBtn").disabled = state.loading;
+  }
+
+  function notice(html) {
+    var n = $("#notice");
+    if (!html) { n.dataset.on = "0"; return; }
+    $("#noticeText").innerHTML = html;
+    n.dataset.on = "1";
+  }
+
+  function resetClock() {
+    if (!rateReset) return "shortly";
+    var mins = Math.max(1, Math.round((rateReset - Date.now()) / 60000));
+    return "in ~" + mins + "m (" + fmtStamp(new Date(rateReset).toISOString()) + ")";
+  }
+
+  function bootFailure(err) {
+    var why = err && err.rateLimited
+      ? "GitHub's unauthenticated API limit (60 requests/hour per IP) is used up. It resets " +
+        resetClock() + "."
+      : "The request to api.github.com failed (" + esc((err && err.message) || "network error") + ").";
+    $("#cards").innerHTML =
+      '<div class="boot" style="grid-column:1/-1"><h3>Couldn’t reach the GitHub API</h3>' +
+      "<p>" + why + " This page has no server and no cached copy yet, so there is nothing to " +
+      'show. It will keep retrying.</p><button class="btn" id="bootRetry">Try again</button></div>';
+    var b = $("#bootRetry");
+    if (b) b.addEventListener("click", function () { refresh(true); });
+  }
+
+  /* ═══ 8. refresh cycle ════════════════════════════════════════ */
+  function refresh(userAsked) {
+    if (state.loading) return;
+    state.loading = true;
+    if (state.fetchedAt) $("#cards").classList.add("refreshing");   /* no skeleton flash */
+    setFreshness();
+
+    fetchAll().then(function (byFile) {
+      state.loading = false; state.problem = null;
+      $("#cards").classList.remove("refreshing");
+      var at = Date.now();
+      writeCache(byFile, at);
+      render(byFile, at);
+      notice(rateRemaining != null && rateRemaining <= 8
+        ? "<b>Low API budget.</b> " + rateRemaining + " of 60 unauthenticated requests left this " +
+          "hour; each refresh uses 4. Resets " + resetClock() + "."
+        : null);
+      if (userAsked) $("#live-region").textContent = "Refreshed from GitHub.";
+    }).catch(function (err) {
+      state.loading = false; state.problem = err;
+      $("#cards").classList.remove("refreshing");
+      setFreshness();
+      if (state.fetchedAt) {
+        notice(err.rateLimited
+          ? "<b>Showing cached data from " + ago(state.fetchedAt, Date.now()) + ".</b> " +
+            "GitHub's API rate limit (60/hour per IP) is used up — retrying automatically, " +
+            "resets " + resetClock() + "."
+          : "<b>Showing cached data from " + ago(state.fetchedAt, Date.now()) + ".</b> " +
+            "Couldn’t reach api.github.com (" + esc(err.message) +
+            ") — retrying automatically.");
+      } else {
+        bootFailure(err);
+      }
+      if (userAsked) {
+        $("#live-region").textContent = "Refresh failed. " +
+          (state.fetchedAt ? "Showing cached data." : "No data available.");
+      }
+    });
+  }
+
+  /* ═══ 9. boot ═════════════════════════════════════════════════
+     Paint from cache immediately (so there is never a blank page when we
+     have prior data), then refetch in the background and swap it in. */
+  var cached = readCache();
+  if (cached) {
+    state.fetchedAt = cached.fetched_at;
+    render(cached.runs, cached.fetched_at);
+    notice("<b>Showing cached data from " + ago(cached.fetched_at, Date.now()) +
+           ".</b> Fetching the latest from GitHub…");
+  }
+  refresh(false);
+
+  /* light auto-refresh, paused while the tab is hidden */
+  setInterval(function () {
+    if (document.visibilityState === "visible" &&
+        (!state.fetchedAt || Date.now() - state.fetchedAt >= REFRESH_MS)) refresh(false);
+  }, 60 * 1000);
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState === "visible" && state.fetchedAt &&
+        Date.now() - state.fetchedAt >= REFRESH_MS) refresh(false);
+  });
+  /* keep the "Updated Xm ago" label honest without refetching */
+  setInterval(function () { if (!state.loading) setFreshness(); }, 30 * 1000);
+
+  $("#refreshBtn").addEventListener("click", function () { refresh(true); });
+
+  var rt;
+  addEventListener("resize", function () { clearTimeout(rt); rt = setTimeout(drawAll, 140); });
+
+  var tt = $("#tableToggle");
+  tt.addEventListener("click", function () {
+    var on = tt.getAttribute("aria-pressed") !== "true";
+    tt.setAttribute("aria-pressed", String(on));
+    document.body.classList.toggle("tables", on);
+    tipOff();
+    if (!on) drawAll();
+  });
+
+  /* test hook: lets an automated check exercise the failure paths */
+  window.__ciDashboard = {
+    breakApi: function () { REPO = "tenstorrent/__no_such_repo__"; },
+    fixApi: function () { REPO = "tenstorrent/tt-metal"; },
+    refresh: refresh,
+    clearCache: function () { try { localStorage.removeItem(CACHE_KEY); } catch (e) {} },
+    model: function () { return lastModel; },
+    state: function () { return { fetchedAt: state.fetchedAt, problem: !!state.problem,
+                                 rateRemaining: rateRemaining }; }
+  };
+})();
+</script>
+</body>
+</html>
