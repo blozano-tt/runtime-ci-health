@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Runtime CI Health — tenstorrent/tt-metal @ main</title>
-<meta name="description" content="Live pass/fail health, regressions and time-to-green for the four (Runtime) test workflows on tt-metal main. Reads the GitHub Actions API directly from your browser.">
+<meta name="description" content="Pass/fail health, regressions and time-to-green for the four (Runtime) test workflows on tt-metal main. Rebuilt hourly by a scheduled GitHub Actions job.">
 <style>
   /* ─────────────────────────────────────────────────────────────
      Tokens. Dark is the selected mode: surfaces, inks and status
@@ -322,16 +322,16 @@
       <div class="eyebrow">
         <span>tenstorrent/tt-metal</span><i class="sep"></i>
         <span>branch <span class="mono">main</span></span><i class="sep"></i>
-        <span>live from the github api</span>
+        <span>rebuilt hourly by github actions</span>
       </div>
       <h1>Runtime CI Health</h1>
-      <p class="lede" id="lede">Reading the GitHub Actions API directly from your browser…</p>
+      <p class="lede" id="lede">Pass/fail history for the four scheduled <b>(Runtime)</b> suites.</p>
     </div>
-    <div class="live" id="live" data-state="loading">
+    <div class="live" id="live" data-state="live">
       <div class="live-row">
         <i class="beacon"></i>
         <span class="live-label" id="liveLabel">Loading…</span>
-        <button class="refresh" id="refreshBtn" disabled>
+        <button class="refresh" id="refreshBtn">
           <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M10.5 6a4.5 4.5 0 1 1-1.4-3.26M10.6 1.2v2.2H8.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
           Refresh
         </button>
@@ -389,7 +389,7 @@
   <div class="grid" id="cards"></div>
 
   <footer>
-    <span>Live source: <a href="https://docs.github.com/en/rest/actions/workflow-runs">GitHub Actions REST API</a>, fetched in your browser</span>
+    <span>Source: <a href="https://docs.github.com/en/rest/actions/workflow-runs">GitHub Actions REST API</a>, read hourly by a scheduled build · <a href="./data.json">data.json</a></span>
     <span id="footWindow"></span>
     <span>Attribution uses each run's <span class="mono">head_commit.author</span>, not the merge-queue actor.</span>
   </footer>
@@ -398,31 +398,29 @@
 <div id="tip" role="tooltip" aria-hidden="true"></div>
 <div class="vh" id="live-region" aria-live="polite"></div>
 
+<!-- Filled in at build time by scripts/generate.mjs with the same payload
+     as data.json, so the first paint needs no network round trip. Left as
+     null in the repo copy; the page then falls back to fetching data.json. -->
+<script id="ci-data" type="application/json">null</script>
+
 <script>
 (function () {
   "use strict";
 
   /* ═══ configuration ═══════════════════════════════════════════
-     The page is self-sufficient: no backend, no sibling data file.
-     It reads the four workflows straight from api.github.com, which
-     sends `access-control-allow-origin: *` on public-repo reads. */
-  var REPO   = "tenstorrent/tt-metal";
-  var BRANCH = "main";
-  var WORKFLOWS = [
-    { name: "(Runtime) Performance Tests", file: "runtime-perf-tests.yaml" },
-    { name: "(Runtime) Unit Tests",        file: "runtime-unit-tests.yaml" },
-    { name: "(Runtime) Integration Tests", file: "runtime-integration-tests.yaml" },
-    { name: "(Runtime) Sanity Tests",      file: "runtime-sanity-tests.yaml" }
-  ];
-  var PER_PAGE    = 100;               /* max the API allows in one request */
-  var WINDOW_DAYS = 15;                /* display + stats window, shared by all suites */
-  var REFRESH_MS  = 5 * 60 * 1000;     /* conservative: 4 requests / 5 min, limit is 60/h */
-  var CACHE_KEY   = "ttmetal-runtime-ci.v1";
+     The page no longer talks to api.github.com. A scheduled GitHub
+     Actions job (.github/workflows/refresh.yml) runs scripts/generate.mjs
+     once an hour, derives the whole model server-side and publishes it
+     both inlined into this file and as a sibling data.json. So: no API
+     calls per visitor, no shared rate limit, no loading state on boot.
 
-  /* A run is decisive only if it says something about main's health.
-     cancelled / skipped runs are excluded entirely — counting them as
-     failures would invent regressions that never happened. */
-  var SKIP_SET = { cancelled: 1, skipped: 1, neutral: 1, stale: 1 };
+     REPO / BRANCH / WINDOW_DAYS below are display fallbacks only — the
+     generator is the source of truth and overwrites them from the model. */
+  var DATA_URL = "./data.json";
+  var REPO     = "tenstorrent/tt-metal";
+  var BRANCH   = "main";
+  var WINDOW_DAYS = 15;
+  var POLL_MS  = 5 * 60 * 1000;   /* re-check the static file; free, same-origin */
 
   var $ = function (s, r) { return (r || document).querySelector(s); };
   function esc(s) {
@@ -463,206 +461,32 @@
     arrow: '<svg class="inc-arrow" width="20" height="12" viewBox="0 0 20 12" aria-hidden="true"><path d="M1 6h16m0 0l-4.2-4.2M17 6l-4.2 4.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>'
   };
 
-  /* ═══ 1. fetch ════════════════════════════════════════════════ */
+  /* ═══ 1. load ════════════════════════════════════════════
+     Two ways in, same payload. The build inlines the model into the JSON
+     island below, so the first paint is synchronous. The Refresh button
+     (and the light poll) re-read data.json, which is how a tab left open
+     across an hourly build picks up the new numbers. */
 
-  /* Slim each run down to what the page renders, so a cache entry is a
-     few tens of KB rather than megabytes of API payload. */
-  function slim(r) {
-    var hc = r.head_commit || {};
-    var author = (hc.author && hc.author.name) || null;
-    var msg = (hc.message || "").split("\n")[0].trim();
-    return {
-      id: r.id, n: r.run_number, c: r.conclusion, t: r.created_at,
-      short: String(r.head_sha || "").slice(0, 7),
-      author_name: author, event: r.event,
-      msg: msg.length > 118 ? msg.slice(0, 117) + "…" : msg
-    };
-  }
-
-  var rateRemaining = null, rateReset = null;
-
-  function fetchWorkflow(wf) {
-    var url = "https://api.github.com/repos/" + REPO + "/actions/workflows/" +
-              encodeURIComponent(wf.file) + "/runs?branch=" + encodeURIComponent(BRANCH) +
-              "&per_page=" + PER_PAGE;
-    return fetch(url, { headers: { Accept: "application/vnd.github+json" }, cache: "no-store" })
-      .then(function (res) {
-        /* these are in access-control-expose-headers, so they are readable */
-        var rem = res.headers.get("x-ratelimit-remaining");
-        var rst = res.headers.get("x-ratelimit-reset");
-        if (rem != null) rateRemaining = +rem;
-        if (rst != null) rateReset = +rst * 1000;
-        if (res.status === 403 || res.status === 429) {
-          var e = new Error("rate-limited"); e.rateLimited = true; throw e;
-        }
-        if (!res.ok) throw new Error("GitHub API " + res.status);
-        return res.json();
-      })
-      .then(function (j) { return (j.workflow_runs || []).map(slim); });
-  }
-
-  function fetchAll() {
-    return Promise.all(WORKFLOWS.map(function (wf) {
-      return fetchWorkflow(wf).then(function (runs) { return { file: wf.file, runs: runs }; });
-    })).then(function (list) {
-      var byFile = {};
-      list.forEach(function (x) { byFile[x.file] = x.runs; });
-      return byFile;
-    });
-  }
-
-  /* ═══ 2. cache ════════════════════════════════════════════════ */
-  function readCache() {
+  function readIsland() {
+    var el = document.getElementById("ci-data");
+    if (!el) return null;
     try {
-      var raw = localStorage.getItem(CACHE_KEY);
-      if (!raw) return null;
-      var c = JSON.parse(raw);
-      if (!c || !c.runs || !c.fetched_at) return null;
-      for (var i = 0; i < WORKFLOWS.length; i++) {
-        if (!c.runs[WORKFLOWS[i].file]) return null;   /* schema drift → ignore */
-      }
-      return c;
+      var m = JSON.parse(el.textContent || "null");
+      return (m && m.workflows) ? m : null;
     } catch (e) { return null; }
   }
-  function writeCache(byFile, at) {
-    try {
-      localStorage.setItem(CACHE_KEY, JSON.stringify({ fetched_at: at, runs: byFile }));
-    } catch (e) { /* quota / private mode — the page still works, just no cache */ }
-  }
 
-  /* ═══ 3. derive ═══════════════════════════════════════════════
-     Ported from the Python that used to bake data.json, with the same
-     incident semantics: a pass→fail transition opens an incident, the
-     next passing run closes it, and an incident still open at the end
-     of history is "not fixed yet". Incidents are detected over the FULL
-     fetched history (up to 100 runs per suite) so a breaker older than
-     the display window can still be named; only incidents overlapping
-     the window are shown. */
-  function derive(byFile, nowMs) {
-    var t1 = nowMs, t0 = nowMs - WINDOW_DAYS * DAY;
-    var runUrl = "https://github.com/" + REPO + "/actions/runs/";
-    var shaUrl = "https://github.com/" + REPO + "/commit/";
-
-    var out = [], totRuns = 0, totPass = 0, green = 0, openInc = 0, allMttr = [], incCount = 0;
-
-    WORKFLOWS.forEach(function (wf) {
-      var all = (byFile[wf.file] || [])
-        .filter(function (r) { return r.c && !SKIP_SET[r.c]; })
-        .map(function (r) {
-          var o = {};
-          for (var k in r) o[k] = r[k];
-          o.pass = r.c === "success";
-          o.url = runUrl + r.id;
-          o.commit_url = shaUrl + r.short;
-          return o;
-        })
-        .sort(function (a, b) { return D(a.t) - D(b.t); });
-
-      var base = {
-        name: wf.name,
-        short_name: wf.name.replace("(Runtime) ", ""),
-        slug: wf.file.replace(/\.ya?ml$/, ""),
-        path: ".github/workflows/" + wf.file,
-        workflow_url: "https://github.com/" + REPO + "/blob/" + BRANCH +
-                      "/.github/workflows/" + wf.file
-      };
-
-      if (!all.length) {
-        base.empty = true; base.runs = []; base.incidents = []; base.stats = {};
-        out.push(base); return;
-      }
-
-      /* incidents across the whole fetched history */
-      var incidents = [], cur = null;
-      all.forEach(function (r) {
-        if (!r.pass) {
-          if (!cur) cur = { breaker: r, first: r, fails: 1 };
-          else cur.fails++;
-        } else if (cur) {
-          cur.fixer = r; incidents.push(cur); cur = null;
-        }
+  function fetchModel() {
+    /* cache-bust: Pages serves data.json with a short but non-zero TTL */
+    return fetch(DATA_URL + "?t=" + Date.now(), { cache: "no-store" })
+      .then(function (res) {
+        if (!res.ok) throw new Error("data.json " + res.status);
+        return res.json();
+      })
+      .then(function (m) {
+        if (!m || !m.workflows) throw new Error("data.json is missing its workflows");
+        return m;
       });
-      if (cur) { cur.fixer = null; incidents.push(cur); }
-
-      var win = all.filter(function (r) { return D(r.t).getTime() >= t0; });
-      if (!win.length) {
-        base.empty = true; base.runs = []; base.incidents = []; base.stats = {};
-        out.push(base); return;
-      }
-
-      /* keep only incidents that touch the display window */
-      var vis = [];
-      incidents.forEach(function (inc) {
-        var endT = inc.fixer ? inc.fixer.t : all[all.length - 1].t;
-        if (D(endT).getTime() < t0) return;
-        var before = inc.first.id === all[0].id;   /* fetched history starts mid-outage */
-        var d = null;
-        if (!before && inc.fixer) {
-          d = Math.round((D(inc.fixer.t) - D(inc.breaker.t)) / 36e5 * 10) / 10;
-          allMttr.push(d);
-        }
-        vis.push({
-          broke_at: before ? null : inc.breaker.t,
-          breaker: before ? null : inc.breaker,
-          fixed_at: inc.fixer ? inc.fixer.t : null,
-          fixer: inc.fixer || null,
-          failed_runs: inc.fails,
-          duration_hours: d,
-          ongoing: !inc.fixer,
-          started_before_window: before,
-          /* clamped to the window purely for drawing the red band */
-          band_from: new Date(Math.max(t0,
-            D(before ? all[0].t : inc.breaker.t).getTime())).toISOString(),
-          band_to: new Date(Math.min(t1,
-            D(inc.fixer ? inc.fixer.t : all[all.length - 1].t).getTime())).toISOString()
-        });
-      });
-      vis.reverse();
-      if (vis.some(function (i) { return i.ongoing; })) openInc++;
-      incCount += vis.length;
-
-      var passes = win.filter(function (r) { return r.pass; }).length;
-      var current = win[win.length - 1];
-      var lastOk = null;
-      for (var i = win.length - 1; i >= 0; i--) { if (win[i].pass) { lastOk = win[i]; break; } }
-      if (current.pass) green++;
-      totRuns += win.length; totPass += passes;
-      var mt = vis.filter(function (i) { return i.duration_hours != null; })
-                  .map(function (i) { return i.duration_hours; });
-      var spanDays = Math.max((D(win[win.length - 1].t) - D(win[0].t)) / DAY, 1);
-
-      base.current = current;
-      base.current_status = current.c;
-      base.current_pass = current.pass;
-      base.last_success = lastOk;
-      base.stats = {
-        total_runs: win.length, passes: passes, fails: win.length - passes,
-        pass_rate: Math.round(1000 * passes / win.length) / 10,
-        incident_count: vis.length,
-        mttr_hours: mt.length
-          ? Math.round(mt.reduce(function (a, b) { return a + b; }, 0) / mt.length * 10) / 10
-          : null,
-        cadence_per_day: Math.round(win.length / spanDays * 10) / 10,
-        history_runs: all.length
-      };
-      base.incidents = vis;
-      base.runs = win;
-      out.push(base);
-    });
-
-    return {
-      window: { from: new Date(t0).toISOString(), to: new Date(t1).toISOString(), days: WINDOW_DAYS },
-      totals: {
-        workflows: WORKFLOWS.length, green: green, red: WORKFLOWS.length - green,
-        runs: totRuns, passes: totPass, fails: totRuns - totPass,
-        pass_rate: totRuns ? Math.round(1000 * totPass / totRuns) / 10 : 0,
-        open_incidents: openInc, incidents: incCount,
-        mttr_hours: allMttr.length
-          ? Math.round(allMttr.reduce(function (a, b) { return a + b; }, 0) / allMttr.length * 10) / 10
-          : null
-      },
-      workflows: out
-    };
   }
 
   /* ═══ 4. the ribbon ═══════════════════════════════════════════
@@ -953,16 +777,21 @@
   /* ═══ 6. render ═══════════════════════════════════════════════ */
   var lastModel = null;
 
-  function render(byFile, fetchedAt) {
+  function render(d) {
     var now = Date.now();
-    var d = derive(byFile, now);
     lastModel = d;
     var t = d.totals;
 
-    $("#lede").innerHTML = "Live pass/fail history, who broke it and who fixed it for the four " +
+    /* the generator owns these — mirror them so every label agrees with
+       the payload actually being displayed */
+    REPO = d.repo || REPO;
+    BRANCH = d.branch || BRANCH;
+    WINDOW_DAYS = (d.window && d.window.days) || WINDOW_DAYS;
+
+    $("#lede").innerHTML = "Pass/fail history, who broke it and who fixed it for the four " +
       "scheduled <b>(Runtime)</b> suites on <span class=\"mono\">" + esc(BRANCH) + "</span> — " +
-      t.runs + " runs in the last " + WINDOW_DAYS + " days, read straight from the GitHub " +
-      "Actions API by your browser.";
+      t.runs + " runs in the last " + WINDOW_DAYS + " days, pre-fetched hourly from the GitHub " +
+      "Actions API by a scheduled build.";
     $("#footWindow").textContent = "Window " + fmtDay(d.window.from) + " → " +
       fmtDay(d.window.to) + " · " + WINDOW_DAYS + " days · " + t.runs + " runs";
 
@@ -1001,7 +830,7 @@
 
     $("#cards").innerHTML = d.workflows.map(function (w) { return card(w, now); }).join("");
     drawAll();
-    setFreshness(fetchedAt);
+    setFreshness();
   }
 
   function drawAll() {
@@ -1016,28 +845,31 @@
     });
   }
 
-  /* ═══ 7. freshness + notices ══════════════════════════════════ */
-  var STALE_MS = 12 * 60 * 1000;   /* past this, the beacon goes amber */
-  var state = { fetchedAt: null, loading: false, problem: null };
+  /* ═══ 7. freshness + notices ══════════════════════════════════
+     Freshness is now a property of the DATA, not of this tab: the number
+     that matters is when the build last read GitHub, so that is what the
+     beacon and the sub-label report. The build runs hourly, so anything
+     older than ~90 minutes means a build was missed and the page is
+     showing figures that may have moved. */
+  var STALE_MS = 90 * 60 * 1000;
+  var state = { generatedAt: null, loading: false, problem: null };
 
-  function setFreshness(fetchedAt) {
-    if (fetchedAt) state.fetchedAt = fetchedAt;
+  function setFreshness() {
     var live = $("#live");
     if (state.loading) {
       live.dataset.state = "loading";
-      $("#liveLabel").textContent = "Refreshing…";
-    } else if (!state.fetchedAt) {
+      $("#liveLabel").textContent = "Checking…";
+    } else if (!state.generatedAt) {
       live.dataset.state = "stale";
       $("#liveLabel").textContent = "No data";
     } else {
-      var stale = !!state.problem || (Date.now() - state.fetchedAt > STALE_MS);
+      var stale = Date.now() - state.generatedAt > STALE_MS;
       live.dataset.state = stale ? "stale" : "live";
-      $("#liveLabel").textContent = (stale ? "Cached " : "Updated ") + ago(state.fetchedAt, Date.now());
+      $("#liveLabel").textContent = "Built " + ago(state.generatedAt, Date.now());
     }
-    var sub = [];
-    if (state.fetchedAt) sub.push(fmtStamp(new Date(state.fetchedAt).toISOString()));
-    if (rateRemaining != null) sub.push(rateRemaining + "/60 API calls left");
-    $("#liveSub").textContent = sub.join(" · ");
+    $("#liveSub").textContent = state.generatedAt
+      ? "data as of " + fmtStamp(new Date(state.generatedAt).toISOString())
+      : "";
     $("#refreshBtn").disabled = state.loading;
   }
 
@@ -1048,88 +880,89 @@
     n.dataset.on = "1";
   }
 
-  function resetClock() {
-    if (!rateReset) return "shortly";
-    var mins = Math.max(1, Math.round((rateReset - Date.now()) / 60000));
-    return "in ~" + mins + "m (" + fmtStamp(new Date(rateReset).toISOString()) + ")";
+  function staleNotice() {
+    if (!state.generatedAt || Date.now() - state.generatedAt <= STALE_MS) return notice(null);
+    notice("<b>This data is " + ago(state.generatedAt, Date.now()) + ".</b> The hourly " +
+           '<a href="https://github.com/blozano-tt/runtime-ci-health/actions">refresh build</a> ' +
+           "has not published since then, so newer runs are not shown here.");
   }
 
   function bootFailure(err) {
-    var why = err && err.rateLimited
-      ? "GitHub's unauthenticated API limit (60 requests/hour per IP) is used up. It resets " +
-        resetClock() + "."
-      : "The request to api.github.com failed (" + esc((err && err.message) || "network error") + ").";
     $("#cards").innerHTML =
-      '<div class="boot" style="grid-column:1/-1"><h3>Couldn’t reach the GitHub API</h3>' +
-      "<p>" + why + " This page has no server and no cached copy yet, so there is nothing to " +
-      'show. It will keep retrying.</p><button class="btn" id="bootRetry">Try again</button></div>';
+      '<div class="boot" style="grid-column:1/-1"><h3>Couldn\u2019t load the published data</h3>' +
+      "<p>Reading <span class=\"mono\">data.json</span> failed (" +
+      esc((err && err.message) || "network error") + "). It is written by the hourly " +
+      '<a href="https://github.com/blozano-tt/runtime-ci-health/actions">refresh build</a>; ' +
+      "if that build has never run for this deployment, there is nothing to show yet." +
+      '</p><button class="btn" id="bootRetry">Try again</button></div>';
     var b = $("#bootRetry");
     if (b) b.addEventListener("click", function () { refresh(true); });
   }
 
-  /* ═══ 8. refresh cycle ════════════════════════════════════════ */
+  /* ═══ 8. refresh ══════════════════════════════════════════════
+     Re-reads the published data.json. This is not a GitHub API call and
+     costs nothing against any rate limit — it exists only so a tab left
+     open across an hourly build can pick up the new numbers. */
   function refresh(userAsked) {
     if (state.loading) return;
     state.loading = true;
-    if (state.fetchedAt) $("#cards").classList.add("refreshing");   /* no skeleton flash */
+    if (lastModel) $("#cards").classList.add("refreshing");   /* no skeleton flash */
     setFreshness();
 
-    fetchAll().then(function (byFile) {
+    fetchModel().then(function (model) {
       state.loading = false; state.problem = null;
       $("#cards").classList.remove("refreshing");
-      var at = Date.now();
-      writeCache(byFile, at);
-      render(byFile, at);
-      notice(rateRemaining != null && rateRemaining <= 8
-        ? "<b>Low API budget.</b> " + rateRemaining + " of 60 unauthenticated requests left this " +
-          "hour; each refresh uses 4. Resets " + resetClock() + "."
-        : null);
-      if (userAsked) $("#live-region").textContent = "Refreshed from GitHub.";
+      var changed = model.generated_at !== (lastModel && lastModel.generated_at);
+      state.generatedAt = D(model.generated_at).getTime();
+      if (changed || !lastModel) render(model); else setFreshness();
+      staleNotice();
+      if (userAsked) {
+        $("#live-region").textContent = changed
+          ? "Updated to the build from " + fmtStamp(model.generated_at) + "."
+          : "Already showing the latest build.";
+      }
     }).catch(function (err) {
       state.loading = false; state.problem = err;
       $("#cards").classList.remove("refreshing");
       setFreshness();
-      if (state.fetchedAt) {
-        notice(err.rateLimited
-          ? "<b>Showing cached data from " + ago(state.fetchedAt, Date.now()) + ".</b> " +
-            "GitHub's API rate limit (60/hour per IP) is used up — retrying automatically, " +
-            "resets " + resetClock() + "."
-          : "<b>Showing cached data from " + ago(state.fetchedAt, Date.now()) + ".</b> " +
-            "Couldn’t reach api.github.com (" + esc(err.message) +
-            ") — retrying automatically.");
+      if (lastModel) {
+        notice("<b>Still showing the build from " + ago(state.generatedAt, Date.now()) + ".</b> " +
+               "Couldn\u2019t re-read data.json (" + esc(err.message) + ").");
       } else {
         bootFailure(err);
       }
       if (userAsked) {
         $("#live-region").textContent = "Refresh failed. " +
-          (state.fetchedAt ? "Showing cached data." : "No data available.");
+          (lastModel ? "Showing the last loaded build." : "No data available.");
       }
     });
   }
 
   /* ═══ 9. boot ═════════════════════════════════════════════════
-     Paint from cache immediately (so there is never a blank page when we
-     have prior data), then refetch in the background and swap it in. */
-  var cached = readCache();
-  if (cached) {
-    state.fetchedAt = cached.fetched_at;
-    render(cached.runs, cached.fetched_at);
-    notice("<b>Showing cached data from " + ago(cached.fetched_at, Date.now()) +
-           ".</b> Fetching the latest from GitHub…");
+     The build inlines the model, so the common path paints synchronously
+     here with no network at all. The fetch fallback covers opening this
+     file straight from the repo, where the island is still null. */
+  var boot = readIsland();
+  if (boot) {
+    state.generatedAt = D(boot.generated_at).getTime();
+    render(boot);
+    staleNotice();
+  } else {
+    refresh(false);
   }
-  refresh(false);
 
-  /* light auto-refresh, paused while the tab is hidden */
+  /* the published file only changes hourly; a light poll keeps a
+     long-lived tab honest without ever touching api.github.com */
   setInterval(function () {
     if (document.visibilityState === "visible" &&
-        (!state.fetchedAt || Date.now() - state.fetchedAt >= REFRESH_MS)) refresh(false);
+        (!state.generatedAt || Date.now() - state.generatedAt >= POLL_MS)) refresh(false);
   }, 60 * 1000);
   document.addEventListener("visibilitychange", function () {
-    if (document.visibilityState === "visible" && state.fetchedAt &&
-        Date.now() - state.fetchedAt >= REFRESH_MS) refresh(false);
+    if (document.visibilityState === "visible" && state.generatedAt &&
+        Date.now() - state.generatedAt >= POLL_MS) refresh(false);
   });
-  /* keep the "Updated Xm ago" label honest without refetching */
-  setInterval(function () { if (!state.loading) setFreshness(); }, 30 * 1000);
+  /* keep the "Built Xm ago" label honest without refetching */
+  setInterval(function () { if (!state.loading) { setFreshness(); staleNotice(); } }, 30 * 1000);
 
   $("#refreshBtn").addEventListener("click", function () { refresh(true); });
 
@@ -1147,13 +980,12 @@
 
   /* test hook: lets an automated check exercise the failure paths */
   window.__ciDashboard = {
-    breakApi: function () { REPO = "tenstorrent/__no_such_repo__"; },
-    fixApi: function () { REPO = "tenstorrent/tt-metal"; },
+    breakData: function () { DATA_URL = "./__no_such_data__.json"; },
+    fixData: function () { DATA_URL = "./data.json"; },
     refresh: refresh,
-    clearCache: function () { try { localStorage.removeItem(CACHE_KEY); } catch (e) {} },
     model: function () { return lastModel; },
-    state: function () { return { fetchedAt: state.fetchedAt, problem: !!state.problem,
-                                 rateRemaining: rateRemaining }; }
+    state: function () { return { generatedAt: state.generatedAt, problem: !!state.problem,
+                                 loading: state.loading }; }
   };
 })();
 </script>

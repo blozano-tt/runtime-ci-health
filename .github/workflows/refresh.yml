@@ -1,0 +1,62 @@
+name: Refresh Runtime CI health dashboard
+
+on:
+  schedule:
+    # hourly, deliberately off the hour: :00 is the busiest minute on
+    # GitHub's scheduler and queued cron runs get dropped, not delayed
+    - cron: "7 * * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      # No dependencies: the generator is one file using the built-in fetch,
+      # and it reuses the dashboard's own derive()/slim() verbatim.
+      - name: Generate site
+        env:
+          # tt-metal is public, so the job token is enough; TT_METAL_TOKEN is
+          # honoured if it is ever set. Either way this is authenticated —
+          # 5000 req/hr against the 4 requests this makes.
+          GH_TOKEN: ${{ secrets.TT_METAL_TOKEN || secrets.GITHUB_TOKEN }}
+          OUT_DIR: public
+        run: node scripts/generate.mjs
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+
+  deploy:
+    needs: build
+    # Pages only publishes from the default branch; on a PR branch the build
+    # job above still runs and proves the generator works.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
